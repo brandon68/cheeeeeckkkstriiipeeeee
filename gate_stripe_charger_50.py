@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-import base64
+import contextlib
 import gzip
+import io
 import json
 import os
 import sys
@@ -91,46 +92,19 @@ def _buscar_clave_json(obj, clave: str) -> str:
     return ""
 
 
-def _decodificar_b64_seguro(valor: str) -> str:
-    if not valor or not isinstance(valor, str):
-        return ""
-    try:
-        pad = "=" * (-len(valor) % 4)
-        raw = base64.b64decode(valor + pad, validate=False)
-        txt = raw.decode("utf-8", errors="ignore").strip()
-        if txt.startswith("{"):
-            return txt
-    except Exception:
-        pass
-    return ""
-
-
 def _extraer_descripcion_limpia(texto: str, status_code: int) -> str:
     try:
         data = json.loads(texto)
         if isinstance(data, dict):
             app_err = ((data.get("details") or {}).get("applicationError") or {})
-            code = app_err.get("code") or ""
             desc = (
-                app_err.get("description")
-                or data.get("description")
+                data.get("description")
+                or app_err.get("description")
                 or data.get("message")
                 or ""
             )
-            err_data = app_err.get("data") if isinstance(app_err.get("data"), dict) else {}
-            pay_tok = err_data.get("paymentToken") or ""
-            b64_info = _decodificar_b64_seguro(pay_tok)
-
-            partes_msg = []
-            if code:
-                partes_msg.append(str(code).strip())
             if desc:
-                partes_msg.append(str(desc).strip())
-            if b64_info:
-                partes_msg.append(b64_info)
-
-            if partes_msg:
-                return f"HTTP {status_code} | " + " | ".join(partes_msg)
+                return f"HTTP {status_code} | {str(desc).strip()}"
     except Exception:
         pass
     return f"HTTP {status_code} | {texto[:200]}" if texto else f"HTTP {status_code}"
@@ -149,8 +123,8 @@ def evaluar_resultado_place_order(texto: str, status_code: int) -> tuple[bool, s
     if isinstance(data, dict):
         app_err = ((data.get("details") or {}).get("applicationError") or {})
         err_desc = (
-            app_err.get("description")
-            or data.get("description")
+            data.get("description")
+            or app_err.get("description")
             or data.get("message")
             or ""
         )
@@ -169,13 +143,13 @@ def evaluar_resultado_place_order(texto: str, status_code: int) -> tuple[bool, s
                 partes_ok.append("paymentResponseToken=OK")
             return True, "SUCCESS | " + " | ".join(partes_ok)
 
-        if err_desc or app_err:
-            return False, f"FAIL | {_extraer_descripcion_limpia(texto, status_code)}"
+        if err_desc:
+            return False, f"FAIL | HTTP {status_code} | {str(err_desc).strip()}"
 
     if status_code in (200, 201) and ('"orderId"' in texto or '"completed":true' in texto.replace(" ", "")):
         return True, "SUCCESS | completed=True"
 
-    return False, f"FAIL | {_extraer_descripcion_limpia(texto, status_code)}"
+    return False, f"FAIL | HTTP {status_code} | {texto[:200] if texto else 'Sin respuesta'}"
 
 
 def correr_flujo_exacto(linea_cc: str) -> tuple[bool, str]:
@@ -428,7 +402,7 @@ def correr_flujo_exacto(linea_cc: str) -> tuple[bool, str]:
     return es_ok, resumen
 
 
-def procesar_tarjeta_stripe_charger_50(correo, password, linea_cc):
+def procesar_tarjeta_stripe_charger_50(correo, password, linea_cc, incluir_pasos_telegram=True):
     try:
         partes = linea_cc.strip().split("|")
         cc = partes[0].strip()
@@ -439,25 +413,33 @@ def procesar_tarjeta_stripe_charger_50(correo, password, linea_cc):
     except IndexError:
         return False, "Formato incorrecto en la línea de tarjeta"
 
+    buf = io.StringIO()
     try:
-        es_ok, resumen = correr_flujo_exacto(linea_envio)
+        with contextlib.redirect_stdout(buf):
+            es_ok, resumen = correr_flujo_exacto(linea_envio)
+
+        log_pasos = "\n".join(line.strip() for line in buf.getvalue().splitlines() if line.strip())
+        msg_telegram = f"{resumen}\n{log_pasos}" if (incluir_pasos_telegram and log_pasos) else resumen
+
         if es_ok:
             with open(LIVES_FILE_50, "a", encoding="utf-8") as f:
                 f.write(f"{linea_envio} | {resumen} | costo={COSTO_SUCCESS_50}\n")
-            return True, resumen
+            return True, msg_telegram
 
         with open(FAIL_FILE_50, "a", encoding="utf-8") as f:
             f.write(f"{linea_envio} | {resumen} | costo={COSTO_FAIL_50}\n")
-        return False, resumen
+        return False, msg_telegram
 
     except Exception as e:
+        log_pasos = "\n".join(line.strip() for line in buf.getvalue().splitlines() if line.strip())
         err_msg = f"Error en STRIPE CHARGER $50: {e}"
+        msg_telegram = f"{err_msg}\n{log_pasos}" if log_pasos else err_msg
         with open(FAIL_FILE_50, "a", encoding="utf-8") as f:
             f.write(f"{linea_cc} | {err_msg} | costo={COSTO_FAIL_50}\n")
-        return False, err_msg
+        return False, msg_telegram
 
 
 if __name__ == "__main__":
     cc_in = input("Tarjeta (CC|MM|AAAA|CVV): ").strip()
-    ok, msg = procesar_tarjeta_stripe_charger_50("", "", cc_in)
-    print(f"Resultado: {ok} -> {msg}")
+    ok, msg = procesar_tarjeta_stripe_charger_50("", "", cc_in, incluir_pasos_telegram=True)
+    print(f"Resultado: {ok}\n{msg}")
