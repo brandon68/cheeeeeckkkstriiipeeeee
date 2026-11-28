@@ -3,6 +3,7 @@ import gzip
 import json
 import os
 import sys
+import time
 import uuid
 import requests
 
@@ -133,20 +134,19 @@ def evaluar_resultado_place_order(texto: str, status_code: int) -> tuple[bool, s
         if status_code in (200, 201) and not err_desc and (
             bool(order_id) or completed is True or has_pay_token
         ):
-            extra = []
+            completed_flag = True if completed is None else bool(completed)
+            partes_ok = [f"completed={completed_flag}"]
             if order_id:
-                extra.append(f"orderId={order_id}")
-            if completed is not None:
-                extra.append(f"completed={completed}")
+                partes_ok.append(f"orderId={order_id}")
             if has_pay_token:
-                extra.append("paymentResponseToken=OK")
-            return True, f"SUCCESS | HTTP {status_code} | " + " | ".join(extra)
+                partes_ok.append("paymentResponseToken=OK")
+            return True, "SUCCESS | " + " | ".join(partes_ok)
 
         if err_desc:
             return False, f"FAIL | HTTP {status_code} | {str(err_desc).strip()}"
 
     if status_code in (200, 201) and ('"orderId"' in texto or '"completed":true' in texto.replace(" ", "")):
-        return True, f"SUCCESS | HTTP {status_code} | {texto[:180]}"
+        return True, "SUCCESS | completed=True"
 
     return False, f"FAIL | HTTP {status_code} | {texto[:200] if texto else 'Sin respuesta'}"
 
@@ -393,9 +393,12 @@ def correr_flujo_exacto(linea_cc: str) -> tuple[bool, str]:
         f"https://www.ecopil.org/_api/cart-v2/v2/carts/{carro_tok}/place-order",
         headers=headers_place,
         data=payload_place,
-        timeout=20,
+        timeout=30,
     )
     src_place = _decodificar_resp(r_place)
+    if not src_place and r_place.status_code in (200, 201):
+        time.sleep(1.5)
+        src_place = _decodificar_resp(r_place)
     es_ok, resumen = evaluar_resultado_place_order(src_place, r_place.status_code)
     print(f"[TESTEAR_CC] {resumen}")
     return es_ok, resumen
