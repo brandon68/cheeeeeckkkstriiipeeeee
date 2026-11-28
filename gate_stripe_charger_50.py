@@ -133,19 +133,20 @@ def evaluar_resultado_place_order(texto: str, status_code: int) -> tuple[bool, s
         if status_code in (200, 201) and not err_desc and (
             bool(order_id) or completed is True or has_pay_token
         ):
-            completed_flag = True if completed is None else bool(completed)
-            partes_ok = [f"completed={completed_flag}"]
+            extra = []
             if order_id:
-                partes_ok.append(f"orderId={order_id}")
+                extra.append(f"orderId={order_id}")
+            if completed is not None:
+                extra.append(f"completed={completed}")
             if has_pay_token:
-                partes_ok.append("paymentResponseToken=OK")
-            return True, "SUCCESS | " + " | ".join(partes_ok)
+                extra.append("paymentResponseToken=OK")
+            return True, f"SUCCESS | HTTP {status_code} | " + " | ".join(extra)
 
         if err_desc:
             return False, f"FAIL | HTTP {status_code} | {str(err_desc).strip()}"
 
     if status_code in (200, 201) and ('"orderId"' in texto or '"completed":true' in texto.replace(" ", "")):
-        return True, "SUCCESS | completed=True"
+        return True, f"SUCCESS | HTTP {status_code} | {texto[:180]}"
 
     return False, f"FAIL | HTTP {status_code} | {texto[:200] if texto else 'Sin respuesta'}"
 
