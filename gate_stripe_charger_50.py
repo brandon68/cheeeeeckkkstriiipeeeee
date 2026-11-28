@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
+import base64
 import gzip
 import json
 import os
 import sys
-import time
 import uuid
 import requests
 
@@ -91,19 +91,46 @@ def _buscar_clave_json(obj, clave: str) -> str:
     return ""
 
 
+def _decodificar_b64_seguro(valor: str) -> str:
+    if not valor or not isinstance(valor, str):
+        return ""
+    try:
+        pad = "=" * (-len(valor) % 4)
+        raw = base64.b64decode(valor + pad, validate=False)
+        txt = raw.decode("utf-8", errors="ignore").strip()
+        if txt.startswith("{"):
+            return txt
+    except Exception:
+        pass
+    return ""
+
+
 def _extraer_descripcion_limpia(texto: str, status_code: int) -> str:
     try:
         data = json.loads(texto)
         if isinstance(data, dict):
             app_err = ((data.get("details") or {}).get("applicationError") or {})
+            code = app_err.get("code") or ""
             desc = (
-                data.get("description")
-                or app_err.get("description")
+                app_err.get("description")
+                or data.get("description")
                 or data.get("message")
                 or ""
             )
+            err_data = app_err.get("data") if isinstance(app_err.get("data"), dict) else {}
+            pay_tok = err_data.get("paymentToken") or ""
+            b64_info = _decodificar_b64_seguro(pay_tok)
+
+            partes_msg = []
+            if code:
+                partes_msg.append(str(code).strip())
             if desc:
-                return f"HTTP {status_code} | {str(desc).strip()}"
+                partes_msg.append(str(desc).strip())
+            if b64_info:
+                partes_msg.append(b64_info)
+
+            if partes_msg:
+                return f"HTTP {status_code} | " + " | ".join(partes_msg)
     except Exception:
         pass
     return f"HTTP {status_code} | {texto[:200]}" if texto else f"HTTP {status_code}"
@@ -122,8 +149,8 @@ def evaluar_resultado_place_order(texto: str, status_code: int) -> tuple[bool, s
     if isinstance(data, dict):
         app_err = ((data.get("details") or {}).get("applicationError") or {})
         err_desc = (
-            data.get("description")
-            or app_err.get("description")
+            app_err.get("description")
+            or data.get("description")
             or data.get("message")
             or ""
         )
@@ -142,13 +169,13 @@ def evaluar_resultado_place_order(texto: str, status_code: int) -> tuple[bool, s
                 partes_ok.append("paymentResponseToken=OK")
             return True, "SUCCESS | " + " | ".join(partes_ok)
 
-        if err_desc:
-            return False, f"FAIL | HTTP {status_code} | {str(err_desc).strip()}"
+        if err_desc or app_err:
+            return False, f"FAIL | {_extraer_descripcion_limpia(texto, status_code)}"
 
     if status_code in (200, 201) and ('"orderId"' in texto or '"completed":true' in texto.replace(" ", "")):
         return True, "SUCCESS | completed=True"
 
-    return False, f"FAIL | HTTP {status_code} | {texto[:200] if texto else 'Sin respuesta'}"
+    return False, f"FAIL | {_extraer_descripcion_limpia(texto, status_code)}"
 
 
 def correr_flujo_exacto(linea_cc: str) -> tuple[bool, str]:
@@ -393,12 +420,9 @@ def correr_flujo_exacto(linea_cc: str) -> tuple[bool, str]:
         f"https://www.ecopil.org/_api/cart-v2/v2/carts/{carro_tok}/place-order",
         headers=headers_place,
         data=payload_place,
-        timeout=30,
+        timeout=20,
     )
     src_place = _decodificar_resp(r_place)
-    if not src_place and r_place.status_code in (200, 201):
-        time.sleep(1.5)
-        src_place = _decodificar_resp(r_place)
     es_ok, resumen = evaluar_resultado_place_order(src_place, r_place.status_code)
     print(f"[TESTEAR_CC] {resumen}")
     return es_ok, resumen
