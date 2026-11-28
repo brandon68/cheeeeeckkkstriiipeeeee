@@ -1,6 +1,4 @@
-### 2. `v2.py` (con el enlace anexo sin alterar tu lógica principal)
-
-```python
+    
 #!/usr/bin/env python3
 from datetime import datetime
 import io
