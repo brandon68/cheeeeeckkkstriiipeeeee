@@ -14,6 +14,7 @@ from typing import List
 import requests
 from telebot import apihelper, TeleBot
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
+import stripe_charged_gate as charged_gate
 
 # Activar reintentos automáticos en fallas de red de Telegram
 apihelper.RETRY_ON_ERROR = True
@@ -100,7 +101,11 @@ def cargar_clientes():
             if len(partes) >= 3:
                 uid, uname, creds = partes[:3]
                 try:
-                    clientes[uid] = {"username": uname, "creditos": int(creds)}
+                    val = round(float(creds), 2)
+                    clientes[uid] = {
+                        "username": uname,
+                        "creditos": int(val) if val.is_integer() else val,
+                    }
                 except ValueError:
                     pass
     return clientes
@@ -109,7 +114,9 @@ def cargar_clientes():
 def guardar_clientes(clientes):
     with open(ARCHIVO_CLIENTES, "w", encoding="utf-8") as f:
         for uid, data in clientes.items():
-            f.write(f"{uid},{data['username']},{data['creditos']}\n")
+            val = round(float(data["creditos"]), 2)
+            saldo_str = int(val) if val.is_integer() else val
+            f.write(f"{uid},{data['username']},{saldo_str}\n")
 
 
 def obtener_saldo(user_id):
@@ -164,9 +171,10 @@ def modificar_creditos_por_identificador(identificador, cantidad):
         if not user_key:
             return False, "Usuario no encontrado en la base de datos."
         
-        clientes[user_key]["creditos"] += cantidad
-        if clientes[user_key]["creditos"] < 0:
-            clientes[user_key]["creditos"] = 0
+        nuevo = round(float(clientes[user_key]["creditos"]) + float(cantidad), 2)
+        if nuevo < 0:
+            nuevo = 0.0
+        clientes[user_key]["creditos"] = int(nuevo) if nuevo.is_integer() else nuevo
             
         nuevo_saldo = clientes[user_key]["creditos"]
         guardar_clientes(clientes)
@@ -182,15 +190,33 @@ def cobrar_creditos_por_resultado(user_id, es_exito):
         clientes = cargar_clientes()
         user_str = str(user_id)
         if user_str in clientes:
-            clientes[user_str]["creditos"] = max(
-                0, clientes[user_str]["creditos"] - costo
-            )
+            nuevo = round(max(0.0, float(clientes[user_str]["creditos"]) - float(costo)), 2)
+            clientes[user_str]["creditos"] = int(nuevo) if nuevo.is_integer() else nuevo
             nuevo_saldo = clientes[user_str]["creditos"]
             guardar_clientes(clientes)
             return nuevo_saldo, costo
         return 0, costo
 
 
+def cobrar_monto_creditos(user_id, costo):
+    if costo == 0:
+        return obtener_saldo(user_id) or 0, 0
+
+    with creditos_lock:
+        clientes = cargar_clientes()
+        user_str = str(user_id)
+        if user_str in clientes:
+            nuevo = round(max(0.0, float(clientes[user_str]["creditos"]) - float(costo)), 2)
+            clientes[user_str]["creditos"] = int(nuevo) if nuevo.is_integer() else nuevo
+            nuevo_saldo = clientes[user_str]["creditos"]
+            guardar_clientes(clientes)
+            return nuevo_saldo, costo
+        return 0, costo
+
+
+def _cualquier_gate_ocupado():
+    with estado_lock, charged_gate.estado_charged_lock:
+        return bool(estado["en_progreso"] or charged_gate.estado_charged["en_progreso"])
 
 
 def validar_tarjeta(cc, mes, anio, cvv):
@@ -236,15 +262,17 @@ def notificar_usuarios_en_espera():
 def obtener_menu_principal():
     markup = InlineKeyboardMarkup()
     btn_check = InlineKeyboardButton("⚡ CHECK_CCS (API STRIPE)", callback_data="btn_check_ccs")
+    btn_charged = InlineKeyboardButton("💳 STRIPE CHARGED ($50 MXN)", callback_data="btn_stripe_charged")
     btn_saldo = InlineKeyboardButton("💰 Mis Créditos", callback_data="btn_saldo")
     btn_instrucciones = InlineKeyboardButton("📖 Instrucciones", callback_data="btn_instrucciones")
     btn_formato = InlineKeyboardButton("📌 Formato Correcto", url="https://t.me/filtro_carbon_bot")
     btn_comprar = InlineKeyboardButton("🛒 Comprar", url="https://t.me/Juanper33z")
     btn_grupo = InlineKeyboardButton("📢 Mi Grupo", url="https://t.me/+kIN_CgyaWP5lZDUx")
 
-    markup.row(btn_check, btn_saldo)
-    markup.row(btn_instrucciones, btn_formato)
-    markup.row(btn_comprar, btn_grupo)
+    markup.row(btn_check, btn_charged)
+    markup.row(btn_saldo, btn_instrucciones)
+    markup.row(btn_formato, btn_comprar)
+    markup.row(btn_grupo)
     return markup
 
 
@@ -304,16 +332,15 @@ def solicitar_datos_ccs(chat_id, user_id):
         )
         return
 
-    with estado_lock:
-        if estado["en_progreso"]:
-            markup_aviso = InlineKeyboardMarkup()
-            markup_aviso.add(InlineKeyboardButton("🔔 Avisarme cuando esté libre", callback_data="btn_avisar"))
-            bot.send_message(
-                chat_id,
-                "⚠️ Ya hay un proceso de verificación en ejecución. ¿Deseas que te avise en cuanto quede desocupado?",
-                reply_markup=markup_aviso,
-            )
-            return
+    if _cualquier_gate_ocupado():
+        markup_aviso = InlineKeyboardMarkup()
+        markup_aviso.add(InlineKeyboardButton("🔔 Avisarme cuando esté libre", callback_data="btn_avisar"))
+        bot.send_message(
+            chat_id,
+            "⚠️ Ya hay un proceso de verificación en ejecución. ¿Deseas que te avise en cuanto quede desocupado?",
+            reply_markup=markup_aviso,
+        )
+        return
 
     msg = bot.send_message(
         chat_id,
@@ -523,10 +550,8 @@ def notificar_resultado_telegram(chat_id, exito, linea_cc, mensaje_detectado):
         pass
 
 
-def recibir_datos_lote(message):
+def _extraer_tarjetas_lote(bot, message):
     chat_id = message.chat.id
-    user_id = message.from_user.id
-    username = message.from_user.username or "Anonimo"
     texto_entrada = ""
 
     if message.document:
@@ -536,13 +561,13 @@ def recibir_datos_lote(message):
             texto_entrada = downloaded_file.decode("utf-8", errors="ignore")
         except Exception as e:
             bot.send_message(chat_id, f"❌ Error al leer el archivo: {e}")
-            return
+            return None
     elif message.text:
         texto_entrada = message.text
 
     if not texto_entrada.strip():
         bot.send_message(chat_id, "⚠️ No se recibió texto válido.")
-        return
+        return None
 
     patron = re.compile(r'(\d{15,16})[|/]?\s*(\d{2})[|/]\s*(\d{2,4})[|/]\s*(\d{3,4})')
 
@@ -580,6 +605,26 @@ def recibir_datos_lote(message):
             "💡 Si tienes un texto sin formato, usa @filtro_carbon_bot para ordenarlos.",
             parse_mode="HTML"
         )
+        return None
+
+    global contador_expiradas
+    contador_expiradas += len([r for r in tarjetas_rechazadas if r[1] == "EXPIRADA"])
+    return tarjetas_validas
+
+
+def recibir_datos_lote_charged(message):
+    tarjetas_validas = _extraer_tarjetas_lote(bot, message)
+    if not tarjetas_validas:
+        return
+    charged_gate.encolar_lote_charged(bot, message, tarjetas_validas, notificar_propietario)
+
+
+def recibir_datos_lote(message):
+    chat_id = message.chat.id
+    user_id = message.from_user.id
+    username = message.from_user.username or "Anonimo"
+    tarjetas_validas = _extraer_tarjetas_lote(bot, message)
+    if not tarjetas_validas:
         return
 
     combos_path = os.path.join(BASE_DIR, "COMBO.txt")
@@ -614,9 +659,6 @@ def recibir_datos_lote(message):
         estado["usuario_actual"] = username
         estado["chat_id_actual"] = chat_id
         estado["user_id_actual"] = user_id
-
-    global contador_expiradas
-    contador_expiradas += len([r for r in tarjetas_rechazadas if r[1] == "EXPIRADA"])
 
     for linea_cc in tarjetas_validas:
         linea_combo = random.choice(combos)
@@ -702,11 +744,11 @@ def cmd_gestion_creditos(message):
 
     try:
         if param_cant.startswith("+"):
-            cantidad = int(param_cant[1:])
+            cantidad = float(param_cant[1:])
         elif param_cant.startswith("-"):
-            cantidad = -int(param_cant[1:])
+            cantidad = -float(param_cant[1:])
         else:
-            cantidad = int(param_cant)
+            cantidad = float(param_cant)
     except ValueError:
         bot.send_message(message.chat.id, "❌ Cantidad inválida. Debe ser un número entero (ej: <code>+20</code> o <code>-10</code>).", parse_mode="HTML")
         return
@@ -717,7 +759,8 @@ def cmd_gestion_creditos(message):
         return
 
     uid_afectado, uname_afectado, nuevo_saldo = resultado
-    signo_str = f"+{cantidad}" if cantidad >= 0 else str(cantidad)
+    cant_fmt = int(cantidad) if float(cantidad).is_integer() else round(float(cantidad), 2)
+    signo_str = f"+{cant_fmt}" if cantidad >= 0 else str(cant_fmt)
 
     bot.send_message(
         message.chat.id,
@@ -803,6 +846,9 @@ def cmd_stop_proceso(message):
     user_id = message.from_user.id
     chat_id = message.chat.id
 
+    if charged_gate.detener_charged(bot, message, notificar_propietario, notificar_usuarios_en_espera):
+        return
+
     with estado_lock:
         if not estado["en_progreso"]:
             bot.send_message(chat_id, "⚠️ No hay ningún proceso en ejecución.")
@@ -836,14 +882,23 @@ def callback_listener(call):
         pass
 
     if call.data == "btn_check_ccs":
-        solicitar_data = solicitar_datos_ccs(chat_id, user_id)
+        solicitar_datos_ccs(chat_id, user_id)
+    elif call.data == "btn_stripe_charged":
+        charged_gate.solicitar_datos_charged(
+            bot,
+            chat_id,
+            user_id,
+            obtener_saldo,
+            _cualquier_gate_ocupado,
+            recibir_datos_lote_charged,
+        )
     elif call.data == "btn_saldo":
         saldo = obtener_saldo(user_id)
         bot.send_message(chat_id, f"💰 Tienes <b>{saldo}</b> créditos disponibles.", parse_mode="HTML")
     elif call.data == "btn_instrucciones":
         inst = (
             "📖 <b>GUÍA Y SISTEMA DE CRÉDITOS</b>\n\n"
-            "💳 <b>Gate Activo:</b> Stripe API\n"
+            "💳 <b>Gates Activos:</b> Stripe API & STRIPE CHARGED ($50 MXN)\n"
             "⚡ <b>Velocidad:</b> Ultra rápida por Peticiones HTTP.\n\n"
             "📌 <b>FORMATO ACEPTADO:</b>\n"
             "Puedes enviar una tarjeta o un archivo <code>.txt</code> en formato:\n"
@@ -851,8 +906,8 @@ def callback_listener(call):
             "💡 <i>Si tus datos no están limpios, usa el botón '📌 Formato Correcto' o entra a @filtro_carbon_bot para ordenarlos automáticamente.</i>\n\n"
             "💰 <b>REGLAS DE COBRO DE CRÉDITOS:</b>\n"
             "• 🎁 <b>Bono de Bienvenida:</b> 40 créditos gratis al registrarte.\n"
-            "• ✅ <b>Éxito (SUCCESS):</b> Se cobran <b>4 créditos</b> por cada tarjeta aprobada.\n"
-            "• ❌ <b>Fallo (FAIL):</b> Totalmente <b>GRATIS</b> (0 créditos descontados).\n"
+            "• ✅ <b>Éxito (SUCCESS):</b> 4 créditos en API Stripe | 5 créditos en STRIPE CHARGED.\n"
+            "• ❌ <b>Fallo (FAIL):</b> 0 créditos en API Stripe | 0.5 créditos en STRIPE CHARGED.\n"
             "• ⏳ <b>Expiradas / Formato Inválido:</b> Se descartan automáticamente antes de procesar sin costo.\n\n"
             "🔍 <b>COMANDOS DISPONIBLES:</b>\n"
             "• /id (o /me) ➔ Muestra tu ID, usuario y créditos."
@@ -866,5 +921,19 @@ def callback_listener(call):
 
 if __name__ == "__main__":
     threading.Thread(target=worker_principal, daemon=True, name="Worker-HTTP").start()
+    threading.Thread(
+        target=charged_gate.worker_charged,
+        args=(
+            bot,
+            obtener_saldo,
+            cobrar_monto_creditos,
+            notificar_propietario,
+            notificar_usuarios_en_espera,
+            LIVES_FILE,
+            FAIL_FILE,
+        ),
+        daemon=True,
+        name="Worker-Stripe-Charged",
+    ).start()
     print("🤖 Bot de Telegram (Railway Ready) en marcha...")
     bot.infinity_polling(timeout=20, long_polling_timeout=10)
