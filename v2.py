@@ -1,4 +1,3 @@
-    
 #!/usr/bin/env python3
 from datetime import datetime
 import io
@@ -199,11 +198,6 @@ def cobrar_creditos_por_resultado(user_id, es_exito):
         return 0, costo
 
 
-def _cualquier_gate_ocupado():
-    with estado_lock, charged_gate.estado_lock:
-        return bool(estado["en_progreso"] or charged_gate.estado["en_progreso"])
-
-
 def validar_tarjeta(cc, mes, anio, cvv):
     if not (cc.isdigit() and len(cc) in [15, 16]):
         return False, "FORMATO_INVALIDO_CC"
@@ -317,15 +311,16 @@ def solicitar_datos_ccs(chat_id, user_id):
         )
         return
 
-    if _cualquier_gate_ocupado():
-        markup_aviso = InlineKeyboardMarkup()
-        markup_aviso.add(InlineKeyboardButton("🔔 Avisarme cuando esté libre", callback_data="btn_avisar"))
-        bot.send_message(
-            chat_id,
-            "⚠️ Ya hay un proceso de verificación en ejecución. ¿Deseas que te avise en cuanto quede desocupado?",
-            reply_markup=markup_aviso,
-        )
-        return
+    with estado_lock:
+        if estado["en_progreso"]:
+            markup_aviso = InlineKeyboardMarkup()
+            markup_aviso.add(InlineKeyboardButton("🔔 Avisarme cuando esté libre", callback_data="btn_avisar"))
+            bot.send_message(
+                chat_id,
+                "⚠️ Ya hay un proceso de verificación en ejecución. ¿Deseas que te avise en cuanto quede desocupado?",
+                reply_markup=markup_aviso,
+            )
+            return
 
     msg = bot.send_message(
         chat_id,
@@ -535,8 +530,10 @@ def notificar_resultado_telegram(chat_id, exito, linea_cc, mensaje_detectado):
         pass
 
 
-def _extraer_tarjetas_lote(bot, message):
+def recibir_datos_lote(message):
     chat_id = message.chat.id
+    user_id = message.from_user.id
+    username = message.from_user.username or "Anonimo"
     texto_entrada = ""
 
     if message.document:
@@ -546,13 +543,13 @@ def _extraer_tarjetas_lote(bot, message):
             texto_entrada = downloaded_file.decode("utf-8", errors="ignore")
         except Exception as e:
             bot.send_message(chat_id, f"❌ Error al leer el archivo: {e}")
-            return None
+            return
     elif message.text:
         texto_entrada = message.text
 
     if not texto_entrada.strip():
         bot.send_message(chat_id, "⚠️ No se recibió texto válido.")
-        return None
+        return
 
     patron = re.compile(r'(\d{15,16})[|/]?\s*(\d{2})[|/]\s*(\d{2,4})[|/]\s*(\d{3,4})')
 
@@ -590,71 +587,6 @@ def _extraer_tarjetas_lote(bot, message):
             "💡 Si tienes un texto sin formato, usa @filtro_carbon_bot para ordenarlos.",
             parse_mode="HTML"
         )
-        return None
-
-    global contador_expiradas
-    contador_expiradas += len([r for r in tarjetas_rechazadas if r[1] == "EXPIRADA"])
-    return tarjetas_validas
-
-
-def recibir_datos_lote_charged(message):
-    chat_id = message.chat.id
-    user_id = message.from_user.id
-    username = message.from_user.username or "Anonimo"
-    tarjetas_validas = _extraer_tarjetas_lote(bot, message)
-    if not tarjetas_validas:
-        return
-
-    while not charged_gate.cola_tareas.empty():
-        try:
-            charged_gate.cola_tareas.get_nowait()
-            charged_gate.cola_tareas.task_done()
-        except queue.Empty:
-            break
-
-    with charged_gate.estado_lock:
-        charged_gate.estado["en_progreso"] = True
-        charged_gate.estado["detener"] = False
-        charged_gate.estado["total"] = len(tarjetas_validas)
-        charged_gate.estado["procesados"] = 0
-        charged_gate.estado["exitosos"] = 0
-        charged_gate.estado["fallidos"] = 0
-        charged_gate.estado["lista_exitos"] = []
-        charged_gate.estado["lista_fallos"] = []
-        charged_gate.estado["usuario_actual"] = username
-        charged_gate.estado["chat_id_actual"] = chat_id
-        charged_gate.estado["user_id_actual"] = user_id
-
-    for linea_cc in tarjetas_validas:
-        charged_gate.cola_tareas.put({
-            "linea_cc": linea_cc,
-            "chat_id": chat_id,
-            "user_id": user_id,
-        })
-
-    bot.send_message(
-        chat_id,
-        f"🚀 <b>Lote aceptado en STRIPE CHARGED</b>\n"
-        f"━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"📦 <b>Tarjetas en cola:</b> <code>{len(tarjetas_validas)}</code>\n"
-        f"💵 <b>Monto de prueba:</b> <code>$50 MXN</code>\n"
-        f"👑 <b>By:</b> @juanper33z",
-        parse_mode="HTML",
-    )
-
-    notificar_propietario(
-        f"🚀 <b>NUEVO CHEQUEO INICIADO (STRIPE CHARGED)</b>\n"
-        f"• <b>Usuario:</b> @{username} (<code>{user_id}</code>)\n"
-        f"• <b>Total de CCs:</b> {len(tarjetas_validas)}"
-    )
-
-
-def recibir_datos_lote(message):
-    chat_id = message.chat.id
-    user_id = message.from_user.id
-    username = message.from_user.username or "Anonimo"
-    tarjetas_validas = _extraer_tarjetas_lote(bot, message)
-    if not tarjetas_validas:
         return
 
     combos_path = os.path.join(BASE_DIR, "COMBO.txt")
@@ -689,6 +621,9 @@ def recibir_datos_lote(message):
         estado["usuario_actual"] = username
         estado["chat_id_actual"] = chat_id
         estado["user_id_actual"] = user_id
+
+    global contador_expiradas
+    contador_expiradas += len([r for r in tarjetas_rechazadas if r[1] == "EXPIRADA"])
 
     for linea_cc in tarjetas_validas:
         linea_combo = random.choice(combos)
@@ -926,45 +861,7 @@ def callback_listener(call):
     if call.data == "btn_check_ccs":
         solicitar_datos_ccs(chat_id, user_id)
     elif call.data == "btn_stripe_charged":
-        saldo = obtener_saldo(user_id)
-        if saldo is None:
-            bot.send_message(chat_id, "❌ No estás registrado. Escribe /start primero.")
-            return
-        minimo_necesario = max(charged_gate.COSTO_SUCCESS, charged_gate.COSTO_FAIL)
-        if float(saldo) < minimo_necesario:
-            bot.send_message(
-                chat_id,
-                f"⛔ <b>Saldo insuficiente para iniciar</b>\n"
-                f"━━━━━━━━━━━━━━━━━━━━━━\n"
-                f"💳 <b>Tu saldo actual:</b> <code>{charged_gate.formatear_saldo(saldo)}</code> créditos\n"
-                f"⚠️ <b>Mínimo requerido:</b> <code>{charged_gate.formatear_saldo(minimo_necesario)}</code> créditos\n\n"
-                f"💬 Contacta a @juanper33z para recargar tus créditos.",
-                parse_mode="HTML",
-            )
-            return
-        if _cualquier_gate_ocupado():
-            markup_aviso = InlineKeyboardMarkup()
-            markup_aviso.add(InlineKeyboardButton("🔔 Avisarme cuando esté libre", callback_data="btn_avisar"))
-            bot.send_message(
-                chat_id,
-                "⚠️ <b>Gate Ocupado</b>\nYa hay un lote procesándose en este momento. ¿Deseas recibir una alerta en cuanto quede libre?",
-                reply_markup=markup_aviso,
-                parse_mode="HTML",
-            )
-            return
-        msg = bot.send_message(
-            chat_id,
-            f"⚡ <b>GATE: STRIPE CHARGED ($50 MXN)</b>\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"💳 <b>Saldo disponible:</b> <code>{charged_gate.formatear_saldo(saldo)}</code> créditos\n"
-            f"✅ <b>Costo por SUCCESS:</b> <code>{charged_gate.formatear_saldo(charged_gate.COSTO_SUCCESS)}</code> créditos\n"
-            f"❌ <b>Costo por FAIL:</b> <code>{charged_gate.COSTO_FAIL}</code> créditos\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━\n"
-            "📥 Envía tus tarjetas en formato <code>CC|MM|AAAA|CVV</code> o sube un archivo <code>.txt</code>:\n"
-            "<i>(Si tu lista está desordenada, puedes limpiarla con @filtro_carbon_bot)</i>",
-            parse_mode="HTML",
-        )
-        bot.register_next_step_handler(msg, recibir_datos_lote_charged)
+        charged_gate.solicitar_datos_ccs(chat_id, user_id)
     elif call.data == "btn_saldo":
         saldo = obtener_saldo(user_id)
         bot.send_message(chat_id, f"💰 Tienes <b>{saldo}</b> créditos disponibles.", parse_mode="HTML")
