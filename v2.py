@@ -920,20 +920,13 @@ def callback_listener(call):
 
 
 if __name__ == "__main__":
+    charged_gate.bot = bot
+    charged_gate.PROPIETARIO_ID = PROPIETARIO_ID
+    charged_gate.ARCHIVO_CLIENTES = ARCHIVO_CLIENTES
+    charged_gate.LIVES_FILE = LIVES_FILE
+    charged_gate.FAIL_FILE = FAIL_FILE
+
     threading.Thread(target=worker_principal, daemon=True, name="Worker-HTTP").start()
-    threading.Thread(
-        target=charged_gate.worker_charged,
-        args=(
-            bot,
-            obtener_saldo,
-            cobrar_monto_creditos,
-            notificar_propietario,
-            notificar_usuarios_en_espera,
-            LIVES_FILE,
-            FAIL_FILE,
-        ),
-        daemon=True,
-        name="Worker-Stripe-Charged",
-    ).start()
+    threading.Thread(target=charged_gate.worker_principal, daemon=True, name="Worker-Stripe-Charged").start()
     print("🤖 Bot de Telegram (Railway Ready) en marcha...")
     bot.infinity_polling(timeout=20, long_polling_timeout=10)
