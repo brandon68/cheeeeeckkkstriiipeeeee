@@ -83,7 +83,7 @@ def formatear_saldo(valor):
 def obtener_costos_gate(gate_name):
     if gate_name == "stripe_charged":
         return gate_stripe_charged.COSTO_SUCCESS, gate_stripe_charged.COSTO_FAIL
-    return 4.0, 0.0
+    return gate_krispy.COSTO_SUCCESS, gate_krispy.COSTO_FAIL
 
 
 def notificar_propietario(mensaje):
@@ -242,7 +242,7 @@ def notificar_usuarios_en_espera():
 
 def obtener_menu_principal():
     markup = InlineKeyboardMarkup()
-    btn_check = InlineKeyboardButton("⚡ CHECK_CCS (API STRIPE)", callback_data="btn_check_ccs")
+    btn_check = InlineKeyboardButton("⚡ STRIPE AUTH (SIN CARGO)", callback_data="btn_check_ccs")
     btn_charged = InlineKeyboardButton("⚡ STRIPE CHARGED ($50 MXN)", callback_data="btn_stripe_charged")
     btn_saldo = InlineKeyboardButton("💰 Mis Créditos", callback_data="btn_saldo")
     btn_instrucciones = InlineKeyboardButton("📖 Instrucciones", callback_data="btn_instrucciones")
@@ -273,14 +273,15 @@ def generar_resumen_proceso(user_id=None):
         )
     else:
         resumen = (
-            "📊 <b>RESUMEN DEL PROCESO</b>\n"
-            "─────────────────────────\n"
-            f"<b>Total procesadas:</b> {estado['procesados']}/{estado['total']}\n"
-            f"✅ <b>SUCCESS:</b> {estado['exitosos']}\n"
-            f"❌ <b>FAIL:</b> {estado['fallidos']}\n"
-            f"⏳ <b>EXPIRADAS:</b> {contador_expiradas}\n"
-            "─────────────────────────\n"
-            f"💰 <b>Saldo actual:</b> {saldo_actual} créditos\n"
+            "📊 <b>RESUMEN DEL PROCESO — STRIPE AUTH (SIN CARGO)</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"📦 <b>Total procesadas:</b> <code>{estado['procesados']}/{estado['total']}</code>\n"
+            f"✅ <b>SUCCESS (AUTH):</b> <code>{estado['exitosos']}</code>\n"
+            f"❌ <b>FAIL:</b> <code>{estado['fallidos']}</code>\n"
+            f"⏳ <b>EXPIRADAS:</b> <code>{contador_expiradas}</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"💰 <b>Saldo disponible:</b> <code>{saldo_actual}</code> créditos\n"
+            f"👑 <b>Propietario:</b> @juanper33z\n"
         )
     return resumen
 
@@ -334,7 +335,11 @@ def solicitar_datos_ccs(chat_id, user_id, gate_name="krispy"):
         else:
             bot.send_message(
                 chat_id,
-                f"⛔ <b>Saldo insuficiente para iniciar:</b> Tienes <b>{formatear_saldo(saldo)} créditos</b> y necesitas al menos <b>{formatear_saldo(minimo_necesario)} créditos</b> para procesar.",
+                f"⛔ <b>Saldo insuficiente para iniciar</b>\n"
+                f"━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"💳 <b>Tu saldo actual:</b> <code>{formatear_saldo(saldo)}</code> créditos\n"
+                f"⚠️ <b>Mínimo requerido:</b> <code>{formatear_saldo(minimo_necesario)}</code> créditos\n\n"
+                f"💬 Contacta a @juanper33z para recargar tus créditos.",
                 parse_mode="HTML",
             )
         return
@@ -366,11 +371,15 @@ def solicitar_datos_ccs(chat_id, user_id, gate_name="krispy"):
     else:
         msg = bot.send_message(
             chat_id,
-            f"📋 <b>Gate Stripe API Active</b>\n"
-            f"💳 <b>Saldo disponible: {formatear_saldo(saldo)} créditos</b>\n"
-            f"<i>(Costo: {formatear_saldo(costo_success)} créditos por SUCCESS | Fails totalmente GRATIS)</i>\n\n"
-            "Envía tus tarjetas en formato <code>CC|MM|AAAA|CVV</code> o sube un archivo <code>.txt</code>:\n"
-            "<i>(Si tu lista está desordenada, puedes formatearla con @filtro_carbon_bot)</i>",
+            f"⚡ <b>GATE: STRIPE AUTH (SIN CARGO)</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"💳 <b>Saldo disponible:</b> <code>{formatear_saldo(saldo)}</code> créditos\n"
+            f"💵 <b>Monto de prueba:</b> <code>$0 MXN (SIN CARGO)</code>\n"
+            f"✅ <b>Costo por SUCCESS:</b> <code>{formatear_saldo(costo_success)}</code> créditos\n"
+            f"❌ <b>Costo por FAIL:</b> <code>{formatear_saldo(costo_fail)}</code> créditos (GRATIS)\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━\n"
+            "📥 Envía tus tarjetas en formato <code>CC|MM|AAAA|CVV</code> o sube un archivo <code>.txt</code>:\n"
+            "<i>(Si tu lista está desordenada, puedes limpiarla con @filtro_carbon_bot)</i>",
             parse_mode="HTML",
         )
     bot.register_next_step_handler(msg, recibir_datos_lote, gate_name)
@@ -480,8 +489,31 @@ def notificar_resultado_telegram(chat_id, exito, linea_cc, mensaje_detectado, ga
                 f"👑 <b>Propietario:</b> @juanper33z"
             )
     else:
-        status_texto = "SUCCESS✅" if exito else "FAIL❌"
-        mensaje = f"STATUS: {status_texto}\n💳 <code>{linea_cc}</code>\n💬 <b>Mensaje:</b> <i>{mensaje_detectado[:100]}</i>"
+        costo_success, costo_fail = obtener_costos_gate("krispy")
+        if exito:
+            mensaje = (
+                f"⚡ <b>GATE: STRIPE AUTH (SIN CARGO)</b>\n"
+                f"━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"STATUS: <b>SUCCESS✅</b>\n"
+                f"💳 <code>{linea_cc}</code>\n"
+                f"💬 <b>Mensaje:</b> <i>{mensaje_detectado[:100]}</i>\n"
+                f"🛡️ <b>Estado de cargo:</b> Verificación AUTH sin cargo ($0 MXN) ✅\n"
+                f"💎 <b>Costo:</b> -{formatear_saldo(costo_success)} créditos\n"
+                f"━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"👑 <b>Propietario:</b> @juanper33z"
+            )
+        else:
+            mensaje = (
+                f"⚡ <b>GATE: STRIPE AUTH (SIN CARGO)</b>\n"
+                f"━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"STATUS: <b>FAIL❌</b>\n"
+                f"💳 <code>{linea_cc}</code>\n"
+                f"💬 <b>Mensaje:</b> <i>{mensaje_detectado[:100]}</i>\n"
+                f"🛡️ <b>Estado de cargo:</b> Sin cargo realizado ($0 MXN) — Tarjeta rechazada ❌\n"
+                f"💎 <b>Costo:</b> -{formatear_saldo(costo_fail)} créditos\n"
+                f"━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"👑 <b>Propietario:</b> @juanper33z"
+            )
     try:
         bot.send_message(chat_id, mensaje, parse_mode="HTML")
     except Exception:
@@ -623,7 +655,11 @@ def recibir_datos_lote(message, gate_name="krispy"):
     else:
         bot.send_message(
             chat_id,
-            f"🚀 <b>Lote aceptado:</b> {len(tarjetas_validas)} tarjetas en cola (Stripe Gate API).",
+            f"🚀 <b>Lote aceptado en STRIPE AUTH (SIN CARGO)</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"📦 <b>Tarjetas en cola:</b> <code>{len(tarjetas_validas)}</code>\n"
+            f"💵 <b>Monto de prueba:</b> <code>$0 MXN (SIN CARGO)</code>\n"
+            f"👑 <b>By:</b> @juanper33z",
             parse_mode="HTML"
         )
 
@@ -835,7 +871,7 @@ def callback_listener(call):
     elif call.data == "btn_instrucciones":
         inst = (
             "📖 <b>GUÍA Y SISTEMA DE CRÉDITOS</b>\n\n"
-            "💳 <b>Gates Activos:</b> Stripe API (Krispy) &amp; STRIPE CHARGED ($50 MXN)\n"
+            "💳 <b>Gates Activos:</b> STRIPE AUTH (SIN CARGO) &amp; STRIPE CHARGED ($50 MXN)\n"
             "⚡ <b>Velocidad:</b> Ultra rápida por Peticiones HTTP.\n\n"
             "📌 <b>FORMATO ACEPTADO:</b>\n"
             "Puedes enviar una tarjeta o un archivo <code>.txt</code> en formato:\n"
@@ -843,11 +879,12 @@ def callback_listener(call):
             "💡 <i>Si tus datos no están limpios, usa el botón '📌 Formato Correcto' o entra a @filtro_carbon_bot para ordenarlos automáticamente.</i>\n\n"
             "💰 <b>REGLAS DE COBRO DE CRÉDITOS:</b>\n"
             "• 🎁 <b>Bono de Bienvenida:</b> 40 créditos gratis al registrarte.\n"
-            "• ✅ <b>Éxito (SUCCESS):</b> 4 créditos en Krispy | 5 créditos en Stripe Charged.\n"
-            "• ❌ <b>Fallo (FAIL):</b> 0 créditos en Krispy | 0.5 créditos en Stripe Charged.\n"
+            "• ✅ <b>Éxito (SUCCESS):</b> 4 créditos en STRIPE AUTH (SIN CARGO) | 5 créditos en STRIPE CHARGED ($50 MXN).\n"
+            "• ❌ <b>Fallo (FAIL):</b> 0 créditos (GRATIS) en STRIPE AUTH (SIN CARGO) | 0.5 créditos en STRIPE CHARGED ($50 MXN).\n"
             "• ⏳ <b>Expiradas / Formato Inválido:</b> Se descartan automáticamente antes de procesar sin costo.\n\n"
             "🔍 <b>COMANDOS DISPONIBLES:</b>\n"
-            "• /id (o /me) ➔ Muestra tu ID, usuario y créditos."
+            "• /id (o /me) ➔ Muestra tu ID, usuario y créditos.\n\n"
+            "👑 <b>Propietario:</b> @juanper33z"
         )
         bot.send_message(chat_id, inst, parse_mode="HTML")
     elif call.data == "btn_avisar":
