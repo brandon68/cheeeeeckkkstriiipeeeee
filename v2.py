@@ -489,7 +489,10 @@ def worker_principal():
         finally:
             cola_tareas.task_done()
         
-        time.sleep(1)
+        if gate_name == "stripe_charged":
+            time.sleep(10)
+        else:
+            time.sleep(1)
 
 
 def notificar_resultado_telegram(chat_id, exito, linea_cc, mensaje_detectado, gate_name="krispy"):
