@@ -16,6 +16,9 @@ os.makedirs(DATA_DIR, exist_ok=True)
 LIVES_FILE = os.path.join(DATA_DIR, "lives.txt")
 FAIL_FILE = os.path.join(DATA_DIR, "fail.txt")
 
+COSTO_SUCCESS = 4.0
+COSTO_FAIL = 0.0
+
 
 def procesar_tarjeta_api(correo, password, linea_cc):
     try:
