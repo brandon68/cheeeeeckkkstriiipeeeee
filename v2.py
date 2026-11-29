@@ -892,7 +892,9 @@ def cmd_stop_proceso(message):
     
     notificar_propietario(f"🛑 <b>Proceso detenido manualmente</b> por @{message.from_user.username or 'Anonimo'}")
     notificar_usuarios_en_espera()
-
+@bot.message_handler(func=lambda m: m.chat.type in ["group", "supergroup"])
+def debug_group_id(message):
+    print(f"[GRUPO ID] titulo={message.chat.title} | id={message.chat.id}")
 
 @bot.callback_query_handler(func=lambda call: True)
 def callback_listener(call):
