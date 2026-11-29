@@ -32,6 +32,13 @@ try:
 except ValueError:
     PROPIETARIO_ID = 5504611412
 
+GRUPO_INVITE_URL = "https://t.me/+kIN_CgyaWP5lZDUx"
+GRUPO_ID_ENV = os.getenv("GRUPO_ID", "").strip()
+try:
+    GRUPO_ID = int(GRUPO_ID_ENV) if GRUPO_ID_ENV else None
+except ValueError:
+    GRUPO_ID = None
+
 bot = TeleBot(TOKEN)
 
 # Estado global del bot
@@ -127,6 +134,32 @@ def obtener_saldo(user_id):
         if user_str in clientes:
             return clientes[user_str]["creditos"]
         return None
+
+
+def usuario_en_grupo(user_id):
+    """Verifica si user_id es miembro activo del grupo."""
+    if GRUPO_ID is None:
+        return False
+    try:
+        member = bot.get_chat_member(GRUPO_ID, user_id)
+        return getattr(member, "status", None) in ("creator", "administrator", "member", "restricted")
+    except Exception as e:
+        print(f"Error verificando membresía en grupo: {e}")
+        return False
+
+
+def enviar_requisito_grupo(chat_id, first_name):
+    markup = InlineKeyboardMarkup()
+    markup.add(InlineKeyboardButton("📢 Entrar al Grupo", url=GRUPO_INVITE_URL))
+    markup.add(InlineKeyboardButton("✅ Ya entré, reclamar créditos", callback_data="btn_verificar_grupo"))
+    texto = (
+        f"👋 ¡Hola {first_name}!\n\n"
+        f"🎁 Para recibir tus <b>{formatear_saldo(CREDITOS_INICIALES)} créditos gratis</b> de nuevo registro, "
+        f"primero debes unirte a nuestro grupo:\n"
+        f"👉 {GRUPO_INVITE_URL}\n\n"
+        f"Una vez dentro, presiona <b>«✅ Ya entré, reclamar créditos»</b>."
+    )
+    bot.send_message(chat_id, texto, parse_mode="HTML", reply_markup=markup)
 
 
 def registrar_usuario(user_id, username):
@@ -248,7 +281,7 @@ def obtener_menu_principal():
     btn_instrucciones = InlineKeyboardButton("📖 Instrucciones", callback_data="btn_instrucciones")
     btn_formato = InlineKeyboardButton("📌 Formato Correcto", url="https://t.me/filtro_carbon_bot")
     btn_comprar = InlineKeyboardButton("🛒 Comprar", url="https://t.me/Juanper33z")
-    btn_grupo = InlineKeyboardButton("📢 Mi Grupo", url="https://t.me/+kIN_CgyaWP5lZDUx")
+    btn_grupo = InlineKeyboardButton("📢 Mi Grupo", url=GRUPO_INVITE_URL)
 
     markup.row(btn_check, btn_charged)
     markup.row(btn_saldo, btn_instrucciones)
@@ -675,6 +708,12 @@ def recibir_datos_lote(message, gate_name="krispy"):
 def cmd_start(message):
     uid = message.from_user.id
     uname = message.from_user.username
+    saldo_existente = obtener_saldo(uid)
+
+    if saldo_existente is None and not usuario_en_grupo(uid):
+        enviar_requisito_grupo(message.chat.id, message.from_user.first_name)
+        return
+
     creado, saldo = registrar_usuario(uid, uname)
 
     msg = f"👋 ¡Hola {message.from_user.first_name}!\n\n"
@@ -689,6 +728,10 @@ def cmd_mi_perfil(message):
     """Muestra al cliente su ID, su Username y sus créditos actuales."""
     uid = message.from_user.id
     uname = message.from_user.username or "Sin usuario"
+    saldo_existente = obtener_saldo(uid)
+    if saldo_existente is None and not usuario_en_grupo(uid):
+        enviar_requisito_grupo(message.chat.id, message.from_user.first_name)
+        return
     registrar_usuario(uid, message.from_user.username)
     saldo = obtener_saldo(uid)
 
@@ -861,7 +904,21 @@ def callback_listener(call):
     except Exception:
         pass
 
-    if call.data == "btn_check_ccs":
+    if call.data == "btn_verificar_grupo":
+        if not usuario_en_grupo(user_id):
+            bot.send_message(
+                chat_id,
+                f"⚠️ Aún no detectamos tu ingreso al grupo. Entra aquí primero:\n👉 {GRUPO_INVITE_URL}",
+                parse_mode="HTML"
+            )
+            return
+        creado, saldo = registrar_usuario(user_id, call.from_user.username)
+        msg = f"👋 ¡Hola {call.from_user.first_name}!\n\n"
+        if creado:
+            msg += f"🎉 <b>¡Bienvenido! Se te han otorgado {formatear_saldo(CREDITOS_INICIALES)} créditos gratis</b> por registrarte.\n\n"
+        msg += f"💰 <b>Tus créditos actuales:</b> {formatear_saldo(saldo)}\n\nUsa el menú para navegar."
+        bot.send_message(chat_id, msg, parse_mode="HTML", reply_markup=obtener_menu_principal())
+    elif call.data == "btn_check_ccs":
         solicitar_datos_ccs(chat_id, user_id, gate_name="krispy")
     elif call.data == "btn_stripe_charged":
         solicitar_datos_ccs(chat_id, user_id, gate_name="stripe_charged")
@@ -878,7 +935,7 @@ def callback_listener(call):
             "<code>CC|MM|AAAA|CVV</code>\n\n"
             "💡 <i>Si tus datos no están limpios, usa el botón '📌 Formato Correcto' o entra a @filtro_carbon_bot para ordenarlos automáticamente.</i>\n\n"
             "💰 <b>REGLAS DE COBRO DE CRÉDITOS:</b>\n"
-            "• 🎁 <b>Bono de Bienvenida:</b> 40 créditos gratis al registrarte.\n"
+            "• 🎁 <b>Bono de Bienvenida:</b> 40 créditos gratis al registrarte (requiere entrar a " + GRUPO_INVITE_URL + ").\n"
             "• ✅ <b>Éxito (SUCCESS):</b> 4 créditos en STRIPE AUTH (SIN CARGO) | 5 créditos en STRIPE CHARGED ($50 MXN).\n"
             "• ❌ <b>Fallo (FAIL):</b> 0 créditos (GRATIS) en STRIPE AUTH (SIN CARGO) | 0.5 créditos en STRIPE CHARGED ($50 MXN).\n"
             "• ⏳ <b>Expiradas / Formato Inválido:</b> Se descartan automáticamente antes de procesar sin costo.\n\n"
