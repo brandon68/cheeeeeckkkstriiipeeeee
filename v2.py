@@ -41,12 +41,23 @@ except ValueError:
 
 bot = TeleBot(TOKEN)
 
-# Estado y colas aisladas por usuario
+# Estado global del bot
+estado = {
+    "en_progreso": False,
+    "detener": False,
+    "total": 0,
+    "procesados": 0,
+    "exitosos": 0,
+    "fallidos": 0,
+    "lista_exitos": [],
+    "lista_fallos": [],
+    "usuario_actual": "Anónimo",
+    "chat_id_actual": None,
+    "user_id_actual": None,
+    "gate_actual": "krispy"
+}
 estado_lock = threading.Lock()
-estados_usuarios = {}
-colas_usuarios = {}
-hilos_usuarios = {}
-gate_pendiente_usuario = {}
+cola_tareas = queue.Queue()
 usuarios_espera_alerta = set()
 espera_lock = threading.Lock()
 
@@ -66,50 +77,6 @@ ARCHIVO_CLIENTES = os.path.join(DATA_DIR, "clientes.txt")
 creditos_lock = threading.Lock()
 
 CREDITOS_INICIALES = 40.0  # 🎁 Créditos gratis para nuevos usuarios
-
-
-def crear_estado_vacio(usuario="Anónimo", chat_id=None, user_id=None, gate_name="krispy", expiradas=0):
-    return {
-        "en_progreso": False,
-        "detener": False,
-        "total": 0,
-        "procesados": 0,
-        "exitosos": 0,
-        "fallidos": 0,
-        "expiradas": expiradas,
-        "lista_exitos": [],
-        "lista_fallos": [],
-        "usuario_actual": usuario,
-        "chat_id_actual": chat_id,
-        "user_id_actual": user_id,
-        "gate_actual": gate_name
-    }
-
-
-def obtener_estado_usuario(user_id):
-    uid_key = int(user_id)
-    with estado_lock:
-        if uid_key not in estados_usuarios:
-            estados_usuarios[uid_key] = crear_estado_vacio(user_id=uid_key)
-        return estados_usuarios[uid_key]
-
-
-def obtener_cola_usuario(user_id):
-    uid_key = int(user_id)
-    with estado_lock:
-        if uid_key not in colas_usuarios:
-            colas_usuarios[uid_key] = queue.Queue()
-        return colas_usuarios[uid_key]
-
-
-def limpiar_cola_usuario(user_id):
-    cola = obtener_cola_usuario(user_id)
-    while not cola.empty():
-        try:
-            cola.get_nowait()
-            cola.task_done()
-        except queue.Empty:
-            break
 
 
 def formatear_saldo(valor):
@@ -324,16 +291,15 @@ def obtener_menu_principal():
 
 
 def generar_resumen_proceso(user_id=None):
-    est = obtener_estado_usuario(user_id) if user_id else crear_estado_vacio()
     saldo_actual = formatear_saldo(obtener_saldo(user_id)) if user_id else "N/A"
-    if est.get("gate_actual") == "stripe_charged":
+    if estado.get("gate_actual") == "stripe_charged":
         resumen = (
             "📊 <b>RESUMEN DEL PROCESO — STRIPE CHARGED</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"📦 <b>Total procesadas:</b> <code>{est['procesados']}/{est['total']}</code>\n"
-            f"✅ <b>SUCCESS ($50 MXN):</b> <code>{est['exitosos']}</code>\n"
-            f"❌ <b>FAIL:</b> <code>{est['fallidos']}</code>\n"
-            f"⏳ <b>EXPIRADAS:</b> <code>{est['expiradas']}</code>\n"
+            f"📦 <b>Total procesadas:</b> <code>{estado['procesados']}/{estado['total']}</code>\n"
+            f"✅ <b>SUCCESS ($50 MXN):</b> <code>{estado['exitosos']}</code>\n"
+            f"❌ <b>FAIL:</b> <code>{estado['fallidos']}</code>\n"
+            f"⏳ <b>EXPIRADAS:</b> <code>{contador_expiradas}</code>\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
             f"💰 <b>Saldo disponible:</b> <code>{saldo_actual}</code> créditos\n"
             f"👑 <b>Creador:</b> @juanper33z\n"
@@ -342,10 +308,10 @@ def generar_resumen_proceso(user_id=None):
         resumen = (
             "📊 <b>RESUMEN DEL PROCESO — STRIPE AUTH (SIN CARGO)</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"📦 <b>Total procesadas:</b> <code>{est['procesados']}/{est['total']}</code>\n"
-            f"✅ <b>SUCCESS (AUTH):</b> <code>{est['exitosos']}</code>\n"
-            f"❌ <b>FAIL:</b> <code>{est['fallidos']}</code>\n"
-            f"⏳ <b>EXPIRADAS:</b> <code>{est['expiradas']}</code>\n"
+            f"📦 <b>Total procesadas:</b> <code>{estado['procesados']}/{estado['total']}</code>\n"
+            f"✅ <b>SUCCESS (AUTH):</b> <code>{estado['exitosos']}</code>\n"
+            f"❌ <b>FAIL:</b> <code>{estado['fallidos']}</code>\n"
+            f"⏳ <b>EXPIRADAS:</b> <code>{contador_expiradas}</code>\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
             f"💰 <b>Saldo disponible:</b> <code>{saldo_actual}</code> créditos\n"
             f"👑 <b>Propietario:</b> @juanper33z\n"
@@ -353,29 +319,27 @@ def generar_resumen_proceso(user_id=None):
     return resumen
 
 
-def generar_informe_propietario(user_id=None):
-    est = obtener_estado_usuario(user_id) if user_id else crear_estado_vacio()
-    uid_act = est["user_id_actual"]
-    saldo_usuario = formatear_saldo(obtener_saldo(uid_act)) if uid_act else "N/A"
+def generar_informe_propietario():
+    saldo_usuario = formatear_saldo(obtener_saldo(estado["user_id_actual"])) if estado["user_id_actual"] else "N/A"
     
     informe = f"🏁 <b>REPORTES Y RESULTADOS DE LOTE</b>\n"
-    informe += f"👤 <b>Usuario:</b> @{est['usuario_actual']} (<code>{uid_act}</code>)\n"
+    informe += f"👤 <b>Usuario:</b> @{estado['usuario_actual']} (<code>{estado['user_id_actual']}</code>)\n"
     informe += f"💰 <b>Saldo restante:</b> {saldo_usuario} cr.\n"
-    informe += f"📊 <b>Totales:</b> {est['procesados']}/{est['total']} (✅ {est['exitosos']} | ❌ {est['fallidos']})\n\n"
+    informe += f"📊 <b>Totales:</b> {estado['procesados']}/{estado['total']} (✅ {estado['exitosos']} | ❌ {estado['fallidos']})\n\n"
 
     informe += "🟢 <b>ÉXITOS (LIVES):</b>\n"
-    if est["lista_exitos"]:
-        for item in est["lista_exitos"]:
+    if estado["lista_exitos"]:
+        for item in estado["lista_exitos"]:
             informe += f"• <code>{item['cc']}</code> | {item['msg']}\n"
     else:
         informe += "<i>Ninguna tarjeta aprobada.</i>\n"
 
     informe += "\n🔴 <b>FALLOS (FAILS):</b>\n"
-    if est["lista_fallos"]:
-        for item in est["lista_fallos"][:25]:
+    if estado["lista_fallos"]:
+        for item in estado["lista_fallos"][:25]:
             informe += f"• <code>{item['cc']}</code> | {item['msg']}\n"
-        if len(est["lista_fallos"]) > 25:
-            informe += f"<i>...y {len(est['lista_fallos']) - 25} fallos más.</i>\n"
+        if len(estado["lista_fallos"]) > 25:
+            informe += f"<i>...y {len(estado['lista_fallos']) - 25} fallos más.</i>\n"
     else:
         informe += "<i>Sin fallos registrados.</i>\n"
 
@@ -413,23 +377,19 @@ def solicitar_datos_ccs(chat_id, user_id, gate_name="krispy"):
             )
         return
 
-    est = obtener_estado_usuario(user_id)
     with estado_lock:
-        if est["en_progreso"]:
+        if estado["en_progreso"]:
             markup_aviso = InlineKeyboardMarkup()
             markup_aviso.add(InlineKeyboardButton("🔔 Avisarme cuando esté libre", callback_data="btn_avisar"))
             bot.send_message(
                 chat_id,
-                "⚠️ Ya tienes un proceso de verificación en ejecución. Usa /stop para detenerlo y restablecerlo o pide que te avise.",
+                "⚠️ Ya hay un proceso de verificación en ejecución. ¿Deseas que te avise en cuanto quede desocupado?",
                 reply_markup=markup_aviso,
             )
             return
 
-    with estado_lock:
-        gate_pendiente_usuario[int(user_id)] = gate_name
-
     if gate_name == "stripe_charged":
-        bot.send_message(
+        msg = bot.send_message(
             chat_id,
             f"⚡ <b>GATE: STRIPE CHARGED ($50 MXN)</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -442,7 +402,7 @@ def solicitar_datos_ccs(chat_id, user_id, gate_name="krispy"):
             parse_mode="HTML",
         )
     else:
-        bot.send_message(
+        msg = bot.send_message(
             chat_id,
             f"⚡ <b>GATE: STRIPE AUTH (SIN CARGO)</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -455,38 +415,25 @@ def solicitar_datos_ccs(chat_id, user_id, gate_name="krispy"):
             "<i>(Si tu lista está desordenada, puedes limpiarla con @filtro_carbon_bot)</i>",
             parse_mode="HTML",
         )
+    bot.register_next_step_handler(msg, recibir_datos_lote, gate_name)
 
 
-def worker_usuario(user_id):
-    est = obtener_estado_usuario(user_id)
-    cola = obtener_cola_usuario(user_id)
-    ultima_gate = "krispy"
-
+def worker_principal():
     while True:
-        with estado_lock:
-            detener_flag = est["detener"]
-            en_prog = est["en_progreso"]
-        if detener_flag or not en_prog:
-            break
-
-        try:
-            tarea = cola.get(timeout=0.5)
-        except queue.Empty:
-            with estado_lock:
-                if est["procesados"] >= est["total"] or est["detener"]:
-                    est["en_progreso"] = False
-                    break
+        if estado["detener"]:
+            time.sleep(0.5)
             continue
 
+        if cola_tareas.empty():
+            time.sleep(1)
+            continue
+
+        tarea = cola_tareas.get()
         try:
             chat_id = tarea.get("chat_id")
+            user_id = tarea.get("user_id")
             linea_cc = tarea.get("linea_cc")
             gate_name = tarea.get("gate", "krispy")
-            ultima_gate = gate_name
-
-            with estado_lock:
-                if est["detener"]:
-                    break
 
             if user_id:
                 saldo_actual = obtener_saldo(user_id)
@@ -494,9 +441,7 @@ def worker_usuario(user_id):
                 minimo_req = max(costo_success, costo_fail)
                 if saldo_actual is None or saldo_actual < minimo_req:
                     with estado_lock:
-                        est["en_progreso"] = False
-                        est["detener"] = True
-                    limpiar_cola_usuario(user_id)
+                        estado["en_progreso"] = False
                     bot.send_message(
                         chat_id, 
                         f"⛔ <b>Proceso detenido:</b> Tu saldo actual es de <b>{formatear_saldo(saldo_actual)} créditos</b> y necesitas al menos <b>{formatear_saldo(minimo_req)} créditos</b> para continuar procesando.", 
@@ -515,49 +460,39 @@ def worker_usuario(user_id):
                 cobrar_creditos_por_resultado(user_id, exito, gate_name)
 
             with estado_lock:
-                est["procesados"] += 1
+                estado["procesados"] += 1
                 if exito:
-                    est["exitosos"] += 1
-                    est["lista_exitos"].append({"cc": linea_cc, "msg": mensaje_resultado})
+                    estado["exitosos"] += 1
+                    estado["lista_exitos"].append({"cc": linea_cc, "msg": mensaje_resultado})
                 else:
-                    est["fallidos"] += 1
-                    est["lista_fallos"].append({"cc": linea_cc, "msg": mensaje_resultado})
+                    estado["fallidos"] += 1
+                    estado["lista_fallos"].append({"cc": linea_cc, "msg": mensaje_resultado})
 
             # Notificación en tiempo real para el cliente (tanto Success como Fail)
             notificar_resultado_telegram(chat_id, exito, linea_cc, mensaje_resultado, gate_name)
 
             with estado_lock:
-                if est["procesados"] >= est["total"] or est["detener"]:
-                    est["en_progreso"] = False
-                    if est["procesados"] >= est["total"] and not est["detener"]:
+                if estado["procesados"] >= estado["total"] or estado["detener"]:
+                    estado["en_progreso"] = False
+                    if estado["procesados"] >= estado["total"]:
                         resumen_final = generar_resumen_proceso(user_id)
                         bot.send_message(
                             chat_id, 
                             "🏁 <b>¡Proceso completado con éxito!</b>\n\n" + resumen_final, 
                             parse_mode="HTML"
                         )
-                        notificar_propietario(generar_informe_propietario(user_id))
+                        notificar_propietario(generar_informe_propietario())
                         notificar_usuarios_en_espera()
-                    break
 
         except Exception as e:
-            print(f"Error en worker HTTP usuario {user_id}: {e}")
+            print(f"Error en worker HTTP: {e}")
         finally:
-            cola.task_done()
-
-        with estado_lock:
-            if est["detener"] or not est["en_progreso"]:
-                break
-
-        if ultima_gate == "stripe_charged":
+            cola_tareas.task_done()
+        
+        if gate_name == "stripe_charged":
             time.sleep(10)
         else:
             time.sleep(1)
-
-    with estado_lock:
-        est["en_progreso"] = False
-        if hilos_usuarios.get(user_id) is threading.current_thread():
-            hilos_usuarios.pop(user_id, None)
 
 
 def notificar_resultado_telegram(chat_id, exito, linea_cc, mensaje_detectado, gate_name="krispy"):
@@ -694,34 +629,34 @@ def recibir_datos_lote(message, gate_name="krispy"):
             bot.send_message(chat_id, "❌ El archivo `combo.txt` está vacío.")
             return
 
-    limpiar_cola_usuario(user_id)
-    cola = obtener_cola_usuario(user_id)
-    exp_lote = len([r for r in tarjetas_rechazadas if r[1] == "EXPIRADA"])
+    # 👇 LIMPIAR LA COLA DE TAREAS ANTES DE INSERTAR NUEVAS (Evita que se repitan procesos viejos)
+    while not cola_tareas.empty():
+        try:
+            cola_tareas.get_nowait()
+            cola_tareas.task_done()
+        except queue.Empty:
+            break
 
     with estado_lock:
-        estados_usuarios[int(user_id)] = {
-            "en_progreso": True,
-            "detener": False,
-            "total": len(tarjetas_validas),
-            "procesados": 0,
-            "exitosos": 0,
-            "fallidos": 0,
-            "expiradas": exp_lote,
-            "lista_exitos": [],
-            "lista_fallos": [],
-            "usuario_actual": username,
-            "chat_id_actual": chat_id,
-            "user_id_actual": user_id,
-            "gate_actual": gate_name
-        }
-        gate_pendiente_usuario.pop(int(user_id), None)
+        estado["en_progreso"] = True
+        estado["detener"] = False
+        estado["total"] = len(tarjetas_validas)
+        estado["procesados"] = 0
+        estado["exitosos"] = 0
+        estado["fallidos"] = 0
+        estado["lista_exitos"] = []
+        estado["lista_fallos"] = []
+        estado["usuario_actual"] = username
+        estado["chat_id_actual"] = chat_id
+        estado["user_id_actual"] = user_id
+        estado["gate_actual"] = gate_name
 
     global contador_expiradas
-    contador_expiradas += exp_lote
+    contador_expiradas += len([r for r in tarjetas_rechazadas if r[1] == "EXPIRADA"])
 
     for linea_cc in tarjetas_validas:
         if gate_name == "stripe_charged":
-            cola.put({
+            cola_tareas.put({
                 "linea_cc": linea_cc,
                 "chat_id": chat_id,
                 "user_id": user_id,
@@ -734,7 +669,7 @@ def recibir_datos_lote(message, gate_name="krispy"):
             except ValueError:
                 continue
 
-            cola.put({
+            cola_tareas.put({
                 "linea_cc": linea_cc,
                 "correo": correo.strip(),
                 "password": password.strip(),
@@ -742,18 +677,6 @@ def recibir_datos_lote(message, gate_name="krispy"):
                 "user_id": user_id,
                 "gate": gate_name
             })
-
-    with estado_lock:
-        hilo_previo = hilos_usuarios.get(user_id)
-        if not hilo_previo or not hilo_previo.is_alive():
-            nuevo_hilo = threading.Thread(
-                target=worker_usuario,
-                args=(user_id,),
-                daemon=True,
-                name=f"Worker-HTTP-{user_id}"
-            )
-            hilos_usuarios[user_id] = nuevo_hilo
-            nuevo_hilo.start()
 
     if gate_name == "stripe_charged":
         bot.send_message(
@@ -788,8 +711,6 @@ def recibir_datos_lote(message, gate_name="krispy"):
 def cmd_start(message):
     uid = message.from_user.id
     uname = message.from_user.username
-    with estado_lock:
-        gate_pendiente_usuario.pop(int(uid), None)
     saldo_existente = obtener_saldo(uid)
 
     if saldo_existente is None and not usuario_en_grupo(uid):
@@ -953,36 +874,30 @@ def cmd_anuncio(message):
 def cmd_stop_proceso(message):
     user_id = message.from_user.id
     chat_id = message.chat.id
-    est = obtener_estado_usuario(user_id)
 
     with estado_lock:
-        est["detener"] = True
-        est["en_progreso"] = False
-        gate_pendiente_usuario.pop(int(user_id), None)
-        hilos_usuarios.pop(user_id, None)
+        if not estado["en_progreso"]:
+            bot.send_message(chat_id, "⚠️ No hay ningún proceso en ejecución.")
+            return
+        estado["detener"] = True
+        estado["en_progreso"] = False
 
-    limpiar_cola_usuario(user_id)
+    while not cola_tareas.empty():
+        try:
+            cola_tareas.get_nowait()
+            cola_tareas.task_done()
+        except queue.Empty:
+            break
 
-    bot.send_message(chat_id, "🛑 <b>Tu proceso ha sido detenido y tu estado se ha restablecido.</b>", parse_mode="HTML")
+    bot.send_message(chat_id, "🛑 <b>El proceso ha sido detenido por el usuario.</b>", parse_mode="HTML")
     resumen_texto = generar_resumen_proceso(user_id)
     bot.send_message(chat_id, resumen_texto, parse_mode="HTML")
     
-    notificar_propietario(f"🛑 <b>Proceso detenido manualmente</b> por @{message.from_user.username or 'Anonimo'} (<code>{user_id}</code>)")
-
-
+    notificar_propietario(f"🛑 <b>Proceso detenido manualmente</b> por @{message.from_user.username or 'Anonimo'}")
+    notificar_usuarios_en_espera()
 @bot.message_handler(func=lambda m: m.chat.type in ["group", "supergroup"])
 def debug_group_id(message):
     print(f"[GRUPO ID] titulo={message.chat.title} | id={message.chat.id}")
-
-
-@bot.message_handler(content_types=["text", "document"])
-def manejar_lote_pendiente(message):
-    user_id = message.from_user.id
-    with estado_lock:
-        gate_name = gate_pendiente_usuario.get(int(user_id))
-    if gate_name:
-        recibir_datos_lote(message, gate_name)
-
 
 @bot.callback_query_handler(func=lambda call: True)
 def callback_listener(call):
@@ -1041,5 +956,6 @@ def callback_listener(call):
 
 
 if __name__ == "__main__":
+    threading.Thread(target=worker_principal, daemon=True, name="Worker-HTTP").start()
     print("🤖 Bot de Telegram (Railway Ready) en marcha...")
     bot.infinity_polling(timeout=20, long_polling_timeout=10)
