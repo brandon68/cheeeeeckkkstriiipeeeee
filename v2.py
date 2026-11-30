@@ -46,6 +46,7 @@ estado_lock = threading.Lock()
 estados_usuarios = {}
 colas_usuarios = {}
 hilos_usuarios = {}
+gate_pendiente_usuario = {}
 usuarios_espera_alerta = set()
 espera_lock = threading.Lock()
 
@@ -424,8 +425,11 @@ def solicitar_datos_ccs(chat_id, user_id, gate_name="krispy"):
             )
             return
 
+    with estado_lock:
+        gate_pendiente_usuario[int(user_id)] = gate_name
+
     if gate_name == "stripe_charged":
-        msg = bot.send_message(
+        bot.send_message(
             chat_id,
             f"⚡ <b>GATE: STRIPE CHARGED ($50 MXN)</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -438,7 +442,7 @@ def solicitar_datos_ccs(chat_id, user_id, gate_name="krispy"):
             parse_mode="HTML",
         )
     else:
-        msg = bot.send_message(
+        bot.send_message(
             chat_id,
             f"⚡ <b>GATE: STRIPE AUTH (SIN CARGO)</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -451,7 +455,6 @@ def solicitar_datos_ccs(chat_id, user_id, gate_name="krispy"):
             "<i>(Si tu lista está desordenada, puedes limpiarla con @filtro_carbon_bot)</i>",
             parse_mode="HTML",
         )
-    bot.register_next_step_handler(msg, recibir_datos_lote, gate_name)
 
 
 def worker_usuario(user_id):
@@ -693,7 +696,6 @@ def recibir_datos_lote(message, gate_name="krispy"):
 
     limpiar_cola_usuario(user_id)
     cola = obtener_cola_usuario(user_id)
-    est = obtener_estado_usuario(user_id)
     exp_lote = len([r for r in tarjetas_rechazadas if r[1] == "EXPIRADA"])
 
     with estado_lock:
@@ -712,7 +714,7 @@ def recibir_datos_lote(message, gate_name="krispy"):
             "user_id_actual": user_id,
             "gate_actual": gate_name
         }
-        est = estados_usuarios[int(user_id)]
+        gate_pendiente_usuario.pop(int(user_id), None)
 
     global contador_expiradas
     contador_expiradas += exp_lote
@@ -786,6 +788,8 @@ def recibir_datos_lote(message, gate_name="krispy"):
 def cmd_start(message):
     uid = message.from_user.id
     uname = message.from_user.username
+    with estado_lock:
+        gate_pendiente_usuario.pop(int(uid), None)
     saldo_existente = obtener_saldo(uid)
 
     if saldo_existente is None and not usuario_en_grupo(uid):
@@ -954,6 +958,7 @@ def cmd_stop_proceso(message):
     with estado_lock:
         est["detener"] = True
         est["en_progreso"] = False
+        gate_pendiente_usuario.pop(int(user_id), None)
         hilos_usuarios.pop(user_id, None)
 
     limpiar_cola_usuario(user_id)
@@ -968,6 +973,15 @@ def cmd_stop_proceso(message):
 @bot.message_handler(func=lambda m: m.chat.type in ["group", "supergroup"])
 def debug_group_id(message):
     print(f"[GRUPO ID] titulo={message.chat.title} | id={message.chat.id}")
+
+
+@bot.message_handler(content_types=["text", "document"])
+def manejar_lote_pendiente(message):
+    user_id = message.from_user.id
+    with estado_lock:
+        gate_name = gate_pendiente_usuario.get(int(user_id))
+    if gate_name:
+        recibir_datos_lote(message, gate_name)
 
 
 @bot.callback_query_handler(func=lambda call: True)
