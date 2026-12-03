@@ -1067,4 +1067,3 @@ if __name__ == "__main__":
     threading.Thread(target=worker_principal, daemon=True, name="Worker-HTTP").start()
     print("🤖 Bot de Telegram (Railway Ready) en marcha...")
     bot.infinity_polling(timeout=20, long_polling_timeout=10)
-```[cite: 2]
