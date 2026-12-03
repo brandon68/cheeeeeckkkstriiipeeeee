@@ -105,12 +105,12 @@ def mensaje_bot_baneado(hora_fin, minutos_restantes):
     return (
         "🚫 <b>BOT TEMPORALMENTE DESACTIVADO (BANEADO POR RECAPTCHA)</b>\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
-        "• <b>Motivo:</b> El gate respondió <code>is not a valid GUID</code> por activación de reCAPTCHA / límite tras mucho uso.\n"
+        "• <b>Motivo:</b> El gate STRIPE CHARGED ($50 MXN) respondió <code>is not a valid GUID</code> por activación de reCAPTCHA / límite tras mucho uso.\n"
         "• <b>Cobro:</b> No se descontaron créditos por esta respuesta.\n"
         "• <b>Duración del bloqueo:</b> 40 minutos.\n"
         f"• <b>Disponible nuevamente a las:</b> <code>{hora_fin}</code> (en ~{minutos_restantes} min).\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
-        "⏳ Por favor espera a que cumpla el tiempo para volver a usar el bot."
+        "⏳ Por favor espera a que cumpla el tiempo para volver a usar STRIPE CHARGED ($50 MXN)."
     )
 
 
@@ -393,10 +393,11 @@ def generar_informe_propietario():
 
 
 def solicitar_datos_ccs(chat_id, user_id, gate_name="krispy"):
-    baneado, _, hora_fin, minutos_restantes = obtener_estado_bloqueo()
-    if baneado:
-        bot.send_message(chat_id, mensaje_bot_baneado(hora_fin, minutos_restantes), parse_mode="HTML")
-        return
+    if gate_name == "stripe_charged":
+        baneado, _, hora_fin, minutos_restantes = obtener_estado_bloqueo()
+        if baneado:
+            bot.send_message(chat_id, mensaje_bot_baneado(hora_fin, minutos_restantes), parse_mode="HTML")
+            return
 
     saldo = obtener_saldo(user_id)
     if saldo is None:
@@ -471,9 +472,8 @@ def solicitar_datos_ccs(chat_id, user_id, gate_name="krispy"):
 
 def worker_principal():
     while True:
-        baneado, _, _, _ = obtener_estado_bloqueo()
-        if baneado or estado["detener"]:
-            time.sleep(1)
+        if estado["detener"]:
+            time.sleep(0.5)
             continue
 
         if cola_tareas.empty():
@@ -486,6 +486,14 @@ def worker_principal():
             user_id = tarea.get("user_id")
             linea_cc = tarea.get("linea_cc")
             gate_name = tarea.get("gate", "krispy")
+
+            if gate_name == "stripe_charged":
+                baneado, _, _, _ = obtener_estado_bloqueo()
+                if baneado:
+                    with estado_lock:
+                        estado["en_progreso"] = False
+                        estado["detener"] = True
+                    continue
 
             if user_id:
                 saldo_actual = obtener_saldo(user_id)
@@ -532,6 +540,7 @@ def worker_principal():
                     bot.send_message(chat_id, mensaje_bot_baneado(hora_fin, 40), parse_mode="HTML")
                 notificar_propietario(
                     f"🚫 <b>BOT BANEADO 40 MINUTOS (RECAPTCHA)</b>\n"
+                    f"• <b>Gate:</b> STRIPE CHARGED ($50 MXN)\n"
                     f"• <b>Respuesta:</b> <code>{mensaje_resultado}</code>\n"
                     f"• <b>Disponible de nuevo:</b> <code>{hora_fin}</code>\n"
                     f"• <b>Créditos:</b> No cobrados en esta respuesta."
@@ -641,10 +650,11 @@ def notificar_resultado_telegram(chat_id, exito, linea_cc, mensaje_detectado, ga
 
 def recibir_datos_lote(message, gate_name="krispy"):
     chat_id = message.chat.id
-    baneado, _, hora_fin, minutos_restantes = obtener_estado_bloqueo()
-    if baneado:
-        bot.send_message(chat_id, mensaje_bot_baneado(hora_fin, minutos_restantes), parse_mode="HTML")
-        return
+    if gate_name == "stripe_charged":
+        baneado, _, hora_fin, minutos_restantes = obtener_estado_bloqueo()
+        if baneado:
+            bot.send_message(chat_id, mensaje_bot_baneado(hora_fin, minutos_restantes), parse_mode="HTML")
+            return
 
     user_id = message.from_user.id
     username = message.from_user.username or "Anonimo"
@@ -1044,8 +1054,8 @@ def callback_listener(call):
         if baneado:
             bot.send_message(
                 chat_id,
-                f"🔔 Te avisaré cuando vuelva a estar disponible a las <code>{hora_fin}</code> "
-                f"(en ~{minutos_restantes} min). El bot está pausado 40 minutos por reCAPTCHA "
+                f"🔔 Te avisaré cuando vuelva a estar disponible STRIPE CHARGED ($50 MXN) a las <code>{hora_fin}</code> "
+                f"(en ~{minutos_restantes} min). Está pausado 40 minutos por reCAPTCHA "
                 f"(<code>is not a valid GUID</code>).",
                 parse_mode="HTML"
             )
