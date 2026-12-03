@@ -12,6 +12,7 @@ from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 import gate_krispy
 import gate_stripe_charged
+import herramientas_bin
 
 # Activar reintentos automáticos en fallas de red de Telegram
 apihelper.RETRY_ON_ERROR = True
@@ -325,12 +326,14 @@ def obtener_menu_principal():
     btn_charged = InlineKeyboardButton("⚡ STRIPE CHARGED ($50 MXN)", callback_data="btn_stripe_charged")
     btn_saldo = InlineKeyboardButton("💰 Mis Créditos", callback_data="btn_saldo")
     btn_instrucciones = InlineKeyboardButton("📖 Instrucciones", callback_data="btn_instrucciones")
+    btn_herramientas = InlineKeyboardButton("🛠️ HERRAMIENTAS", callback_data="btn_herramientas")
     btn_formato = InlineKeyboardButton("📌 Formato Correcto", url="https://t.me/filtro_carbon_bot")
     btn_comprar = InlineKeyboardButton("🛒 Comprar", url="https://t.me/Juanper33z")
     btn_grupo = InlineKeyboardButton("📢 Mi Grupo", url=GRUPO_INVITE_URL)
 
     markup.row(btn_check, btn_charged)
     markup.row(btn_saldo, btn_instrucciones)
+    markup.row(btn_herramientas)
     markup.row(btn_formato, btn_comprar)
     markup.row(btn_grupo)
     return markup
@@ -1047,6 +1050,22 @@ def callback_listener(call):
             "👑 <b>Propietario:</b> @juanper33z"
         )
         bot.send_message(chat_id, inst, parse_mode="HTML")
+    elif call.data == "btn_herramientas":
+        bot.send_message(
+            chat_id,
+            "🛠️ <b>MENÚ DE HERRAMIENTAS</b>\nSelecciona una opción:",
+            parse_mode="HTML",
+            reply_markup=herramientas_bin.obtener_menu_herramientas(),
+        )
+    elif call.data == "btn_herr_bin":
+        herramientas_bin.solicitar_bin_check(bot, chat_id)
+    elif call.data == "btn_volver_menu":
+        bot.send_message(
+            chat_id,
+            "🏠 <b>MENÚ PRINCIPAL</b>",
+            parse_mode="HTML",
+            reply_markup=obtener_menu_principal(),
+        )
     elif call.data == "btn_avisar":
         baneado, _, hora_fin, minutos_restantes = obtener_estado_bloqueo()
         with espera_lock:
