@@ -844,7 +844,7 @@ def recibir_datos_lote(message, gate_name="krispy"):
     )
 
 
-@bot.message_handler(commands=["start"])
+@bot.message_handler(commands=["start"], chat_types=["private"])
 def cmd_start(message):
     uid = message.from_user.id
     uname = message.from_user.username
@@ -863,7 +863,7 @@ def cmd_start(message):
     bot.send_message(message.chat.id, msg, parse_mode="HTML", reply_markup=obtener_menu_principal())
 
 
-@bot.message_handler(commands=["id", "me", "perfil"])
+@bot.message_handler(commands=["id", "me", "perfil"], chat_types=["private"])
 def cmd_mi_perfil(message):
     """Muestra al cliente su ID, su Username y sus créditos actuales."""
     uid = message.from_user.id
@@ -886,7 +886,7 @@ def cmd_mi_perfil(message):
     bot.send_message(message.chat.id, texto, parse_mode="HTML")
 
 
-@bot.message_handler(commands=["creditos", "credit"])
+@bot.message_handler(commands=["creditos", "credit"], chat_types=["private"])
 def cmd_gestion_creditos(message):
     if message.from_user.id != PROPIETARIO_ID:
         bot.send_message(message.chat.id, "⛔ Comando exclusivo del administrador.")
@@ -950,7 +950,7 @@ def cmd_gestion_creditos(message):
         pass
 
 
-@bot.message_handler(commands=["anuncio", "broadcast"])
+@bot.message_handler(commands=["anuncio", "broadcast"], chat_types=["private"])
 def cmd_anuncio(message):
     if message.from_user.id != PROPIETARIO_ID:
         bot.send_message(message.chat.id, "⛔ Comando exclusivo del propietario.")
@@ -1007,7 +1007,7 @@ def cmd_anuncio(message):
     )
 
 
-@bot.message_handler(commands=['stop', 'detener', 'parar'])
+@bot.message_handler(commands=['stop', 'detener', 'parar'], chat_types=["private"])
 def cmd_stop_proceso(message):
     user_id = message.from_user.id
     chat_id = message.chat.id
@@ -1035,6 +1035,9 @@ def debug_group_id(message):
 
 @bot.callback_query_handler(func=lambda call: True)
 def callback_listener(call):
+    if call.message.chat.type != "private":
+        return
+
     chat_id = call.message.chat.id
     user_id = call.from_user.id
 
